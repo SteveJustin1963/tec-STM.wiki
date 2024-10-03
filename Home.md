@@ -1,3 +1,8 @@
+- this STM project is easier to achive than the https://github.com/SteveJustin1963/tec-SEM
+
+
+
+
  
 ![image](https://user-images.githubusercontent.com/58069246/170627570-0569a50d-292f-40b9-8477-ccce7714fbac.png)
 ![image](https://user-images.githubusercontent.com/58069246/170627353-6b6f3af4-fcdf-4379-9f61-dcb29222c44e.png)
