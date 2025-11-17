@@ -289,3 +289,270 @@ If you want, I can now:
 ✅ Add a **piezo-scan animation on the 7-segment display**
 
 Just tell me what direction you want next.
+
+
+
+
+# TEC-1 STM-Style Simulator (OPENSTM-Inspired)
+
+**Real Hardware + Real I/O + Hex-Lattice Atomic Model + Piezo Feedback + Serial Scan Output**
+
+---
+
+## 1. Hardware Overview
+
+### 1.1 Core System
+- **TEC-1 with MINT interpreter**
+- Digital I/O via 8255, 74HC374, or your preferred expansion board
+
+### 1.2 Motion (X/Y Scan Stage)
+- **2 × NEMA-17 stepper motors**
+- **2 × A4988 or DRV8825** stepper drivers
+- Wooden/MDF/3D-printed **XY table** (drawer sliders or linear rods)
+
+### 1.3 User Controls
+- **4 × buttons**
+  - BIAS+
+  - BIAS−
+  - DIST+ (Z+)
+  - DIST− (Z−)
+- **Status LEDs**
+  - SCAN (active)
+  - ERR (optional)
+
+### 1.4 Piezo “Z-Feedback” Audio
+- 1 × **piezo disk**
+- 2N3904 transistor
+- Piezo pitch = tunnelling current intensity
+
+### 1.5 Serial Output
+- TEC-1 serial board (MAX232 or USB-UART)
+- PC script (Python/Octave) to plot atomic-style images
+
+---
+
+## 2. I/O Mapping
+
+| Port | Direction | Bits                              |
+|------|-----------|-----------------------------------|
+| 0    | IN        | b0=BIAS+, b1=BIAS–, b2=DIST+, b3=DIST– |
+| 1    | OUT       | X-STEP (b0), X-DIR (b1), X-EN (b2) |
+| 2    | OUT       | Y-STEP (b0), Y-DIR (b1), Y-EN (b2) |
+| 3    | OUT       | PIEZO (b0), LED_SCAN (b1), LED_ERR (b2) |
+
+*(Adjust bitmasking for your board.)*
+
+---
+
+## 3. Atomic Hex-Lattice Surface Model
+
+**HOPG (Highly Oriented Pyrolytic Graphite)** approximated using an 8-entry tile.
+
+### 3.1 Surface Height Tile (4×2)
+
+```text
+yr = y mod 2, xr = x mod 4
+
+yr=0 → [8, 4, 8, 4]
+yr=1 → [4, 8, 4, 8]
+```
+
+### 3.2 MINT Implementation
+
+```forth
+\ table: indices 0..7
+/T_HOPG [
+  8 4 8 4
+  4 8 4 8
+]
+
+:MOD ( n m -- r ) OVER / * - ;
+:ABS ( n -- |n| ) DUP 0 < IF NEG THEN ;
+
+:HOPG ( x y -- h )
+   >R \ save y
+   4 MOD \ xr
+   R> 2 MOD \ xr yr
+   4 * + \ index
+   /T_HOPG @
+;
+
+\ noise
+/NOISE_AMP 1 !
+
+:NOISE ( -- n ) RAND NOISE_AMP @ MOD ;
+
+:SURFACE ( x y -- h )
+   HOPG
+   NOISE +
+;
+```
+
+---
+
+## 4. Bias, Distance & Tunnelling Current
+
+We use a LUT exponential decay: `I = bias * exp(–k * distance)`.
+
+```forth
+/BIAS 50 !
+/Z0 4 !
+/T_EXP [ 255 180 128 90 64 46 33 24 18 13 9 6 4 3 2 1 ]
+
+:CLAMP0_15 ( n -- n' ) 0 MAX 15 MIN ;
+
+:TCUR ( d bias -- I )
+   CLAMP0_15
+   /T_EXP @
+   *
+   255 /
+;
+```
+
+---
+
+## 5. Real-Time Button Controls
+
+```forth
+:BIAS+ ( -- ) BIAS @ 250 MIN 1 + BIAS ! ;
+:BIAS- ( -- ) BIAS @ 0 MAX 1 - BIAS ! ;
+:Z+    ( -- ) Z0 @ 15 MIN 1 + Z0 ! ;
+:Z-    ( -- ) Z0 @ 0 MAX 1 - Z0 ! ;
+
+:READ_KEYS ( -- )
+   0 IN
+   DUP 1 AND IF BIAS+ THEN
+   DUP 2 AND IF BIAS- THEN
+   DUP 4 AND IF Z+    THEN
+   DUP 8 AND IF Z-    THEN
+   DROP
+;
+```
+
+---
+
+## 6. Stepper Drivers (X & Y)
+
+```forth
+:X_STEP ( dir -- )
+   \ set direction
+   1 1 OUT
+   \ pulse
+   1 1 OUT
+   SMALL_DELAY
+   0 1 OUT
+;
+
+:Y_STEP ( dir -- )
+   2 1 OUT
+   SMALL_DELAY
+   0 2 OUT
+;
+```
+
+*(Replace OUT masking with your I/O routine.)*
+
+---
+
+## 7. Piezo Feedback (Pitch = Current)
+
+```forth
+:PIEZO_PULSE ( I -- )
+   255 SWAP - \ big I → small delay
+   DUP 1 < IF DROP 1 THEN
+   3 1 OUT \ piezo high
+   DELAY
+   0 3 OUT \ low
+   DELAY
+;
+```
+
+---
+
+## 8. Serial Output for PC Plotting
+
+```forth
+:EMIT ( c -- ) TX ;
+:CR 13 EMIT 10 EMIT ;
+
+:SEND_PIXEL ( x y I -- )
+   >R >R
+   DOTNUM ',' EMIT
+   R> DOTNUM ',' EMIT
+   R> DOTNUM CR
+;
+```
+
+---
+
+## 9. Main Raster-Scan Loop (64×64 Example)
+
+```forth
+/NX 64 !
+/NY 64 !
+
+:SCAN_LINE ( y -- )
+   LED_SCAN_ON
+   0 NX @ 1- FOR
+      DUP \ x y
+      OVER \ x y x
+      SURFACE \ x y h
+      Z0 @ + \ x y d
+      BIAS @ \ x y d bias
+      TCUR \ x y I
+      DUP PIEZO_PULSE
+      SEND_PIXEL
+      1 X_STEP
+   NEXT
+   LED_SCAN_OFF
+;
+
+:SCAN2D ( -- )
+   0 NY @ 1- FOR
+      READ_KEYS
+      DUP SCAN_LINE
+      1 Y_STEP
+   NEXT
+;
+```
+
+---
+
+## 10. Building the Real Project
+
+### Step-by-step:
+
+1. **Build XY stage**  
+   MDF/3D print, drawer slides, threaded rod or GT2 belt.
+
+2. **Wire steppers → drivers → TEC-1**  
+   STEP/DIR/ENABLE from I/O bits.
+
+3. **Wire controls**  
+   Buttons → port 0 bits.
+
+4. **Piezo & LEDs**  
+   Through transistor and resistors into port 3.
+
+5. **Serial hookup**  
+   TEC-1 serial → USB-UART → PC plotting script.
+
+6. **Load MINT**  
+   Paste the full `.mint` source (I can generate a unified file if you want).
+
+7. **Run scans**
+   - Hear pitch change with tunnelling current
+   - Watch XY table move
+   - See hex-lattice appear on PC in real time
+
+---
+
+If you want, I can now create:
+
+- ✅ A **single ready-to-paste .mint file**  
+- ✅ A **PC-side Python plotting script**  
+- ✅ A wiring diagram (ASCII or image)  
+- ✅ A construction guide for the XY stage  
+
+Just tell me which ones you want!
+``` 
